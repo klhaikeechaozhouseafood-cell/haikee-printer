@@ -1,0 +1,146 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HAIKEE Printer</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background: #f5f2e9;
+  padding: 25px;
+  color: #174c3b;
+}
+.card {
+  max-width: 500px;
+  margin: auto;
+  background: white;
+  padding: 25px;
+  border-radius: 18px;
+}
+button {
+  width: 100%;
+  padding: 18px;
+  margin: 8px 0;
+  background: #174c3b;
+  color: white;
+  border: none;
+  border-radius: 10px;
+  font-size: 17px;
+}
+pre {
+  white-space: pre-wrap;
+  background: #eef2ef;
+  padding: 15px;
+}
+</style>
+</head>
+<body>
+
+<div class="card">
+<h1>HAIKEE Printer</h1>
+<p>TP586-A Bluetooth Printing</p>
+
+<button onclick="connectPrinter()">
+Connect Printer 连接打印机
+</button>
+
+<button onclick="testPrint()">
+Test Print 测试打印
+</button>
+
+<button onclick="disconnectPrinter()">
+Disconnect 断开连接
+</button>
+
+<pre id="status">Ready / 尚未连接</pre>
+<p>Service: FF00 | Write: FF02</p>
+</div>
+
+<script>
+let device;
+let printer;
+let printing = false;
+
+function log(message) {
+  document.getElementById('status').textContent = message;
+}
+
+async function connectPrinter() {
+  try {
+    log('Connecting...');
+
+    device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [0xff00]
+    });
+
+    device.addEventListener('gattserverdisconnected', () => {
+      printer = null;
+      log('Printer disconnected');
+    });
+
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0xff00);
+    printer = await service.getCharacteristic(0xff02);
+
+    log('Connected: ' + device.name);
+  } catch (e) {
+    log(e.name + ': ' + e.message);
+  }
+}
+
+async function testPrint() {
+  if (!printer || !device?.gatt.connected) {
+    log('Please connect printer first');
+    return;
+  }
+
+  if (printing) return;
+  printing = true;
+
+  try {
+    log('Sending print data...');
+
+    const data = new TextEncoder().encode(
+      '\x1B\x40' +
+      '\x1B\x61\x01' +
+      'HAIKEE POS\n' +
+      'BLUETOOTH TEST PRINT\n' +
+      '--------------------------\n' +
+      '\x1B\x61\x00' +
+      'Order #0001\n' +
+      'Salmon S x 1\n' +
+      'Total: RM 28.80\n' +
+      '--------------------------\n' +
+      '\x1B\x61\x01' +
+      'PRINT SUCCESS\n\n\n'
+    );
+
+    for (let i = 0; i < data.length; i += 20) {
+      await printer.writeValueWithResponse(
+        data.slice(i, i + 20)
+      );
+      await new Promise(r => setTimeout(r, 30));
+    }
+
+    log('Data sent! Please check receipt.');
+  } catch (e) {
+    log(e.name + ': ' + e.message);
+  } finally {
+    printing = false;
+  }
+}
+
+function disconnectPrinter() {
+  if (device?.gatt.connected) {
+    device.gatt.disconnect();
+  }
+  printer = null;
+  log('Disconnected');
+}
+</script>
+
+</body>
+</html>
