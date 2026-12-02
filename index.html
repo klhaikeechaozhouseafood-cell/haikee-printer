@@ -1,146 +1,285 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HAIKEE Printer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HAIKEE Printer V2.1</title>
+
 <style>
 body {
-  font-family: Arial, sans-serif;
+  font: 16px Arial, sans-serif;
   background: #f5f2e9;
-  padding: 25px;
   color: #174c3b;
+  margin: 20px;
 }
-.card {
-  max-width: 500px;
+main {
+  max-width: 520px;
   margin: auto;
   background: white;
-  padding: 25px;
-  border-radius: 18px;
+  padding: 22px;
+  border-radius: 16px;
+}
+button, select {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 14px;
+  margin: 6px 0;
+  font-size: 16px;
+  border-radius: 8px;
 }
 button {
-  width: 100%;
-  padding: 18px;
-  margin: 8px 0;
   background: #174c3b;
   color: white;
-  border: none;
-  border-radius: 10px;
-  font-size: 17px;
+  border: 0;
+}
+button:disabled {
+  opacity: .45;
 }
 pre {
   white-space: pre-wrap;
   background: #eef2ef;
-  padding: 15px;
+  padding: 12px;
+}
+small {
+  display: block;
+  line-height: 1.6;
 }
 </style>
 </head>
+
 <body>
+<main>
 
-<div class="card">
-<h1>HAIKEE Printer</h1>
-<p>TP586-A Bluetooth Printing</p>
+<h1>HAIKEE Printer V2.1</h1>
+<p>TP586-A · FF00 / FF02</p>
 
-<button onclick="connectPrinter()">
+<button id="connect">
 Connect Printer 连接打印机
 </button>
 
-<button onclick="testPrint()">
-Test Print 测试打印
+<label for="mode">
+切纸指令 / Cut command
+</label>
+
+<select id="mode">
+  <option value="partial">
+    A — GS V 1 半切
+  </option>
+  <option value="feedpartial">
+    B — GS V 66 0 走纸半切
+  </option>
+  <option value="full">
+    C — GS V 0 全切
+  </option>
+  <option value="feedfull">
+    D — GS V 65 0 走纸全切
+  </option>
+  <option value="legacy">
+    E — ESC m 旧式半切
+  </option>
+</select>
+
+<button id="print" disabled>
+Test Print + Cut 打印并切纸
 </button>
 
-<button onclick="disconnectPrinter()">
-Disconnect 断开连接
+<button id="cut" disabled>
+Cut Only 仅测试切纸（先走纸）
 </button>
 
-<pre id="status">Ready / 尚未连接</pre>
-<p>Service: FF00 | Write: FF02</p>
-</div>
+<button id="disconnect" disabled>
+Disconnect 断开
+</button>
+
+<pre id="status" aria-live="polite">
+Ready / 尚未连接
+</pre>
+
+<small>
+每次只发送一种切纸指令。
+请观察是否实际切纸；
+发送成功不代表切刀动作成功。
+若出现卡纸、异常声音或错误灯，请停止测试。
+</small>
+
+</main>
 
 <script>
-let device;
-let printer;
-let printing = false;
+'use strict';
 
-function log(message) {
-  document.getElementById('status').textContent = message;
+const $ = id => document.getElementById(id);
+
+let device = null;
+let printer = null;
+let busy = false;
+
+const commands = {
+  partial: [29, 86, 1],
+  feedpartial: [29, 86, 66, 0],
+  full: [29, 86, 0],
+  feedfull: [29, 86, 65, 0],
+  legacy: [27, 109]
+};
+
+const sleep = ms =>
+  new Promise(r => setTimeout(r, ms));
+
+const log = s => {
+  $('status').textContent = s;
+};
+
+function update() {
+  const ready = !!(
+    printer && device?.gatt.connected
+  );
+
+  $('connect').disabled = busy || ready;
+  $('print').disabled = busy || !ready;
+  $('cut').disabled = busy || !ready;
+  $('disconnect').disabled = busy || !ready;
+  $('mode').disabled = busy;
 }
 
-async function connectPrinter() {
+async function send(bytes) {
+  for (let i = 0; i < bytes.length; i += 20) {
+    await printer.writeValueWithResponse(
+      bytes.slice(i, i + 20)
+    );
+    await sleep(40);
+  }
+}
+
+$('connect').onclick = async () => {
+  busy = true;
+  update();
+
   try {
-    log('Connecting...');
+    if (!navigator.bluetooth) {
+      throw Error(
+        'Web Bluetooth unavailable: open in Chrome over HTTPS'
+      );
+    }
 
     device = await navigator.bluetooth.requestDevice({
       acceptAllDevices: true,
       optionalServices: [0xff00]
     });
 
-    device.addEventListener('gattserverdisconnected', () => {
-      printer = null;
-      log('Printer disconnected');
-    });
+    const current = device;
 
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(0xff00);
-    printer = await service.getCharacteristic(0xff02);
-
-    log('Connected: ' + device.name);
-  } catch (e) {
-    log(e.name + ': ' + e.message);
-  }
-}
-
-async function testPrint() {
-  if (!printer || !device?.gatt.connected) {
-    log('Please connect printer first');
-    return;
-  }
-
-  if (printing) return;
-  printing = true;
-
-  try {
-    log('Sending print data...');
-
-    const data = new TextEncoder().encode(
-      '\x1B\x40' +
-      '\x1B\x61\x01' +
-      'HAIKEE POS\n' +
-      'BLUETOOTH TEST PRINT\n' +
-      '--------------------------\n' +
-      '\x1B\x61\x00' +
-      'Order #0001\n' +
-      'Salmon S x 1\n' +
-      'Total: RM 28.80\n' +
-      '--------------------------\n' +
-      '\x1B\x61\x01' +
-      'PRINT SUCCESS\n\n\n'
+    device.addEventListener(
+      'gattserverdisconnected',
+      () => {
+        if (device === current) {
+          printer = null;
+          log('Disconnected / 已断开');
+          update();
+        }
+      }
     );
 
-    for (let i = 0; i < data.length; i += 20) {
-      await printer.writeValueWithResponse(
-        data.slice(i, i + 20)
-      );
-      await new Promise(r => setTimeout(r, 30));
+    const server = await device.gatt.connect();
+
+    printer = await (
+      await server.getPrimaryService(0xff00)
+    ).getCharacteristic(0xff02);
+
+    log('Connected: ' + (device.name || 'Printer'));
+
+  } catch (e) {
+    if (device?.gatt.connected) {
+      device.gatt.disconnect();
     }
 
-    log('Data sent! Please check receipt.');
+    printer = null;
+    log(e.name + ': ' + e.message);
+
+  } finally {
+    busy = false;
+    update();
+  }
+};
+
+async function test(withText) {
+  if (
+    busy ||
+    !printer ||
+    !device?.gatt.connected
+  ) return;
+
+  busy = true;
+  update();
+
+  const mode = $('mode').value;
+  const cmd = commands[mode];
+
+  try {
+    log('Sending / 发送中…');
+
+    if (withText) {
+      const text =
+        '\x1B\x40' +
+        '\x1B\x61\x01' +
+        'HAIKEE POS\n' +
+        'CUT TEST V2.1\n' +
+        'Mode: ' + mode + '\n' +
+        '------------------------\n' +
+        'Order #0001\n' +
+        'Salmon S x 1\n' +
+        'Total: RM 28.80\n' +
+        '------------------------\n' +
+        '\n\n\n';
+
+      await send(
+        new TextEncoder().encode(text)
+      );
+
+    } else {
+      await send(
+        Uint8Array.of(10, 10, 10)
+      );
+    }
+
+    await sleep(700);
+
+    await send(Uint8Array.from(cmd));
+
+    log(
+      'Sent: ' +
+      cmd.map(
+        n => n.toString(16)
+          .padStart(2, '0')
+          .toUpperCase()
+      ).join(' ') +
+      '\n请检查实际切纸结果。'
+    );
+
   } catch (e) {
     log(e.name + ': ' + e.message);
+
   } finally {
-    printing = false;
+    busy = false;
+    update();
   }
 }
 
-function disconnectPrinter() {
+$('print').onclick = () => test(true);
+
+$('cut').onclick = () => test(false);
+
+$('disconnect').onclick = () => {
   if (device?.gatt.connected) {
     device.gatt.disconnect();
   }
+
   printer = null;
   log('Disconnected');
-}
-</script>
+  update();
+};
 
+update();
+
+</script>
 </body>
 </html>
